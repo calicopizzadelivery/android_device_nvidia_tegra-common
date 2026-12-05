@@ -42,6 +42,25 @@ while [ $COUNT -le 2 ]; do
 done
 }
 
+# foster's lkm_loader_target.sh has already loaded Cypress's stack by now: it
+# keys off the device tree saying the Broadcom slot exists, not off a Broadcom
+# card being in it. cy_cfg80211 is a fork of cfg80211 and claims the same
+# symbols, so the kernel's own cfg80211 is refused --
+#   cfg80211: exports duplicate symbol ... (owned by cy_cfg80211)
+# -- and no driver built against the kernel's cfg80211 can load, SoftMAC or
+# FullMAC: every symbol it needs "disagrees about version" with the fork's.
+# Put it back. Safe because brcmfmac sits at refcount 0 with no Broadcom card
+# bound to it; if one were fitted, the branches that call this would not be
+# running.
+unload_cypress_stack() {
+	for m in brcmfmac brcmutil cy_cfg80211 compat; do
+		if lsmod | grep -q "^$m "; then
+			/vendor/bin/log -t "wifiloader" -p i "unload $m (Cypress stack, no Broadcom card)"
+			rmmod $m 2>/dev/null
+		fi
+	done
+}
+
 load_modules() {
 COUNT=0;
 if [ -e /vendor/lib/modules/bluedroid_pm.ko ]; then
@@ -73,21 +92,7 @@ elif [ "$vendor" = "$INTEL_PCIE" ]; then
 	# Intel Wireless-AC, 8260/8265 among them. Matched on the vendor rather
 	# than the device: one driver covers the whole family, and the 8265
 	# alone answers to several ids (0x24fd with four subsystems, 0x24f3).
-	#
-	# foster's lkm_loader_target.sh has already loaded Cypress's stack by
-	# now: it keys off the device tree saying the Broadcom slot exists, not
-	# off a Broadcom card being in it. cy_cfg80211 is a fork of cfg80211 and
-	# claims the same symbols, so the kernel's own cfg80211 is refused --
-	#   cfg80211: exports duplicate symbol ... (owned by cy_cfg80211)
-	# -- and no SoftMAC driver can load at all. Put it back. Safe because
-	# brcmfmac sits at refcount 0 with no Broadcom card bound to it; if one
-	# were fitted, this branch would not be running.
-	for m in brcmfmac brcmutil cy_cfg80211 compat; do
-		if lsmod | grep -q "^$m "; then
-			/vendor/bin/log -t "wifiloader" -p i "unload $m (Cypress stack, no Broadcom card)"
-			rmmod $m 2>/dev/null
-		fi
-	done
+	unload_cypress_stack
 
 	# iwlmvm is SoftMAC, unlike every other radio this tree carries, so the
 	# stack has to go in underneath it in order: cfg80211, mac80211,
@@ -102,15 +107,34 @@ elif [ "$vendor" = "$INTEL_PCIE" ]; then
 		fi
 	done
 elif [ $device = "0xc822" ]; then
-	# RTL8822CE. cfg80211 first: the Realtek driver is built against it and
-	# nothing else pulls it in on a board with no Broadcom radio fitted.
-	if [ -e /vendor/lib/modules/cfg80211.ko ]; then
-		insmod /vendor/lib/modules/cfg80211.ko 2>/dev/null
-	fi
-	if [ -e /vendor/lib/modules/rtl8822ce.ko ]; then
-		/vendor/bin/log -t "wifiloader" -p i "load rtl8822ce module"
-		insmod /vendor/lib/modules/rtl8822ce.ko
-	fi
+	# RTL8822CE. Built against the kernel's cfg80211 like iwlwifi, so the
+	# Cypress fork has to go first here too; this branch used to skip that,
+	# on the wrong assumption that nothing loads a cfg80211 when no Broadcom
+	# card is fitted, and the insmod then failed on every cfg80211 symbol.
+	#
+	# The probe also needs /vendor/firmware/rtl8822_setting.bin: NVIDIA build
+	# this driver with CONFIG_HEXFILE_CHANNEL_PLAN, which makes the channel
+	# plan file mandatory, and without it the probe fails silently at the
+	# driver's default log level. It comes from the L4T r32 package; porg's
+	# device.mk installs it. The Wi-Fi firmware itself is compiled into the
+	# module.
+	#
+	# rtk_btusb is the Bluetooth half, which is a separate USB device
+	# (0bda:c822). This kernel's btusb ignores it on purpose -- BTUSB_IGNORE,
+	# from "arm64: configs: Enable RTL8822CE BT driver" -- and leaves it to
+	# Realtek's own driver, which nothing else on porg loads:
+	# lkm_loader_target.sh only modprobes btusb. It patches the controller
+	# from /vendor/firmware/rtl8822cu_fw and rtl8822cu_config, installed by
+	# the same makefile as the setting file.
+	unload_cypress_stack
+	for m in cfg80211 rtl8822ce rtk_btusb; do
+		if [ -e /vendor/lib/modules/$m.ko ]; then
+			/vendor/bin/log -t "wifiloader" -p i "load $m module"
+			insmod /vendor/lib/modules/$m.ko 2>/dev/null
+		else
+			/vendor/bin/log -t "wifiloader" -p e "missing $m.ko"
+		fi
+	done
 fi
 }
 

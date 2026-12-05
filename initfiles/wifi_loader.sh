@@ -61,6 +61,18 @@ unload_cypress_stack() {
 	done
 }
 
+# load_module NAME [PARAM=VALUE ...]
+load_module() {
+	m=$1
+	shift
+	if [ -e /vendor/lib/modules/$m.ko ]; then
+		/vendor/bin/log -t "wifiloader" -p i "load $m module $*"
+		insmod /vendor/lib/modules/$m.ko "$@" 2>/dev/null
+	else
+		/vendor/bin/log -t "wifiloader" -p e "missing $m.ko"
+	fi
+}
+
 load_modules() {
 COUNT=0;
 if [ -e /vendor/lib/modules/bluedroid_pm.ko ]; then
@@ -119,22 +131,29 @@ elif [ $device = "0xc822" ]; then
 	# device.mk installs it. The Wi-Fi firmware itself is compiled into the
 	# module.
 	#
+	# rtw_ips_mode=0: no inactive power save. With it on, the chip is
+	# powered down a few seconds after the interface goes down, and when
+	# that happens after the TX rings have carried traffic -- Wi-Fi turned
+	# off and on in Settings -- the card comes back reading buffer
+	# addresses that are no longer mapped: an SMMU fault on the PCIe read
+	# ("csr_afir: EMEM decode error"), REG_TXDMA_STATUS stuck at 0xcc00,
+	# and nothing transmitted for as long as it was watched, minutes. The
+	# association and keys still succeed, so it looks like a DHCP problem.
+	# Realtek's own hal_init comment describes the same class of bug ("For
+	# FW IPS, only HW Ring is resetted. It cause Tx DMA errors."). The
+	# box is mains-powered; IPS saves nothing worth this.
+	#
 	# rtk_btusb is the Bluetooth half, which is a separate USB device
-	# (0bda:c822). This kernel's btusb ignores it on purpose -- BTUSB_IGNORE,
-	# from "arm64: configs: Enable RTL8822CE BT driver" -- and leaves it to
-	# Realtek's own driver, which nothing else on porg loads:
-	# lkm_loader_target.sh only modprobes btusb. It patches the controller
-	# from /vendor/firmware/rtl8822cu_fw and rtl8822cu_config, installed by
-	# the same makefile as the setting file.
+	# (0bda:c822, or 13d3:3549 on AzureWave's module). This kernel's btusb
+	# ignores both on purpose -- BTUSB_IGNORE, from "arm64: configs: Enable
+	# RTL8822CE BT driver" -- and leaves them to Realtek's own driver, which
+	# nothing else on porg loads: lkm_loader_target.sh only modprobes btusb.
+	# It patches the controller from /vendor/firmware/rtl8822cu_fw and
+	# rtl8822cu_config, installed by the same makefile as the setting file.
 	unload_cypress_stack
-	for m in cfg80211 rtl8822ce rtk_btusb; do
-		if [ -e /vendor/lib/modules/$m.ko ]; then
-			/vendor/bin/log -t "wifiloader" -p i "load $m module"
-			insmod /vendor/lib/modules/$m.ko 2>/dev/null
-		else
-			/vendor/bin/log -t "wifiloader" -p e "missing $m.ko"
-		fi
-	done
+	load_module cfg80211
+	load_module rtl8822ce rtw_ips_mode=0
+	load_module rtk_btusb
 fi
 }
 

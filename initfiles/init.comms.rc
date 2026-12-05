@@ -62,6 +62,19 @@ on property:init.svc.vendor.lkm_loader=stopped
 
     chmod 0660 /sys/module/brcmfmac/parameters/alternative_fw_path
     chown wifi wifi /sys/module/brcmfmac/parameters/alternative_fw_path
+
+on property:init.svc.vendor.wifiloader=stopped
+    # RTL8822CE: return to the operating channel during scans while
+    # associated. Realtek's station default leaves SS_BACKOP_EN commented out
+    # (init_mlme_ext_priv in rtw_mlme_ext.c), so every scan takes the radio
+    # off its channel for the whole sweep and the AP buffers meanwhile -- a
+    # 3.6-3.9 s stall each time Android or Settings scans. Measured on porg
+    # with pings during a scan: worst case 3826 ms as shipped, 365 ms with
+    # this. 0x31 is the shipped 0x30 (PS_ANNC | TX_RESUME) plus BIT0. The
+    # path only exists with that driver bound, and init ignores ENOENT, so
+    # other cards are unaffected. init is the one that can write proc_net.
+    write /proc/net/rtl88x2ce/wlan0/backop_flags_sta 0x31
+
 on fs
     # limit size of BT snoop logs
     setprop persist.bluetooth.btsnoopsize 0x7D00

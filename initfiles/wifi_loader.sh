@@ -14,6 +14,7 @@ BRCM_SDIO=0x02d0
 BRCM_PCIE=0x14e4
 RTLK_PCIE=0x10ec
 INTEL_PCIE=0x8086
+QCA_PCIE=0x168c
 
 perform_enumeration() {
 COUNT=0;
@@ -44,7 +45,8 @@ while [ $COUNT -le 2 ]; do
 		esac
 		vendor=$(cat $path/vendor)
 		if [ "$vendor" = "$BRCM_PCIE" -o "$vendor" = "$RTLK_PCIE" \
-		     -o "$vendor" = "$INTEL_PCIE" ]; then
+		     -o "$vendor" = "$INTEL_PCIE" \
+		     -o "$vendor" = "$QCA_PCIE" ]; then
 			device=$(cat $path/device)
 			/vendor/bin/log -t "wifiloader" -p i "WiFi PCIE VendorID: $vendor, DeviceID: $device"
 			return;
@@ -179,6 +181,45 @@ elif [ $device = "0xc822" ]; then
 	load_module cfg80211
 	load_module rtl8822ce rtw_ips_mode=0
 	load_module rtk_btusb
+elif [ "$vendor" = "$QCA_PCIE" -a "$device" = "0x003e" ]; then
+	# QCA6174: the Killer 1535 (subsystem 1a56:1535) among others. ath10k
+	# sits on mac80211 like iwlmvm and is built against the kernel's
+	# cfg80211, so the Cypress fork goes first here too. Then the stack in
+	# dependency order, since insmod resolves none of it: cfg80211,
+	# mac80211, ath (ATH_COMMON, which ATH10K selects: the regulatory and
+	# key code shared by the Atheros drivers), ath10k_core, ath10k_pci.
+	#
+	# The probe only queues the firmware load. ath10k_core fetches it from
+	# its own workqueue, so it reaches ueventd by the fallback, as the
+	# 8265's ucode does. hw3.0 and hw3.2 silicon both read
+	# /vendor/firmware/ath10k/QCA6174/hw3.0/. The driver asks for
+	# firmware-6.bin first (our kernel fork backports that attempt; as
+	# forked, 4.9 began at firmware-5.bin), and for the board data in
+	# board-2.bin under "bus=pci,vendor=168c,device=003e,
+	# subsystem-vendor=1a56,subsystem-device=1535" before board.bin.
+	#
+	# The Bluetooth half is a separate USB device, 0cf3:e300, and loads no
+	# module here: lkm_loader_target.sh already modprobes btusb, which
+	# takes it as QCA ROME 3.2 and patches it from /vendor/firmware/qca/
+	# rampatch_usb_00000302.bin and nvm_usb_00000302.bin. Without them it
+	# logs "failed to request rampatch file ... (-11)", and since btusb
+	# runs that setup on every open (setup_on_usb), hci0 cannot be opened.
+	#
+	# What it does need is the property below. Patched, the controller
+	# answers one of Android's vendor commands, LE_ADV_FILTER's "read
+	# extended features", with the vendor bits missing from the opcode
+	# (0x0157 for 0xfd57), and the stack aborts on the mismatch --
+	# "Waiting for LE_ADV_FILTER(0xfd57), got Unknown OpCode(0x0157)" --
+	# and crash-loops. init.comms.rc keeps the stack off this controller's
+	# vendor commands on this value, and says why it is all of them; Linux's
+	# BlueZ never sends them, which is why the firmware works there.
+	unload_cypress_stack
+	load_module cfg80211
+	load_module mac80211
+	load_module ath
+	load_module ath10k_core
+	load_module ath10k_pci
+	setprop vendor.jetsontv.wifi.card qca6174
 fi
 }
 

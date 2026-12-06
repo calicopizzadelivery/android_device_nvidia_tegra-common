@@ -75,6 +75,32 @@ on property:init.svc.vendor.wifiloader=stopped
     # other cards are unaffected. init is the one that can write proc_net.
     write /proc/net/rtl88x2ce/wlan0/backop_flags_sta 0x31
 
+on property:vendor.jetsontv.wifi.card=qca6174
+    # Killer 1535 (QCA6174A): keep the Bluetooth stack off Android's vendor
+    # capabilities. Its patched ROME controller answers LE_ADV_FILTER's "read
+    # extended features" (0xfd57) with opcode 0x0157, the stack aborts on the
+    # mismatch in system/gd/hci/hci_layer.cc, and Bluetooth crash-loops and
+    # never reaches ON. With this off the stack never sends
+    # LE_GET_VENDOR_CAPABILITIES or any vendor command after it.
+    #
+    # Why all of them: bluetooth.le.disable_apcf_extended_features=1, which
+    # LineageOS sets on its ROME-based Xiaomi MSM8996 phones, suppresses only
+    # the failing command and also brings the adapter up. In an HCI snoop of
+    # that, the capability query, APCF's "set filtering parameters" and
+    # energy info answered correctly, but APCF's enable and filter-content
+    # sub-commands, multi-advertising, batch scan and extended scan
+    # parameters were never sent, and a bad reply to any of them would abort
+    # the stack while an app used it. The remote is this box's only input,
+    # so off it is.
+    #
+    # Set here because only init and vendor_init may set
+    # bluetooth_config_prop. wifi_loader.sh set the trigger property 7 to 8 s
+    # before the stack first started, on the two cold boots measured; were the
+    # stack ever first, it would abort once and read this on restart. Only
+    # this card: the Intel 8265 and the RTL8822CE were verified with vendor
+    # capabilities on, and Broadcom's Bluetooth is untried.
+    setprop bluetooth.core.le.vendor_capabilities.enabled false
+
 on fs
     # limit size of BT snoop logs
     setprop persist.bluetooth.btsnoopsize 0x7D00

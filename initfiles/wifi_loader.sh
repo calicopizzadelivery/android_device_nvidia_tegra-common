@@ -28,6 +28,20 @@ while [ $COUNT -le 2 ]; do
 		fi
 	done
 	for path in /sys/bus/pci/devices/*; do
+		# Network controllers only: PCI class 0x0280, any programming
+		# interface. The vendor alone also matches the Nano's own
+		# Ethernet, which is a Realtek too -- 10ec:8168, class 0x020000,
+		# at 02:00.0 -- so with a card this list did not know in the
+		# M.2 slot, the loader reported "WiFi PCIE VendorID: 0x10ec,
+		# DeviceID: 0x8168" and loaded nothing (a QCA6174, 5 December).
+		# The RTL8822CE and the QCA6174 both enumerate as 0x028000 on
+		# this board, and bcmdhd, bcmdhd_pcie and brcmfmac bind no
+		# other class; the 8265 has not been fitted since this went in.
+		# Read before the vendor, so a skipped device leaves no $vendor.
+		case "$(cat $path/class)" in
+		0x0280??) ;;
+		*) continue ;;
+		esac
 		vendor=$(cat $path/vendor)
 		if [ "$vendor" = "$BRCM_PCIE" -o "$vendor" = "$RTLK_PCIE" \
 		     -o "$vendor" = "$INTEL_PCIE" ]; then
@@ -40,6 +54,12 @@ while [ $COUNT -le 2 ]; do
 	sleep 2
 	COUNT=$(($COUNT+1))
 done
+# Nothing matched. Clear what the loops read last: the caller tests only
+# $vendor, and a leftover one -- from an SDIO device, or a network controller
+# of a vendor not listed above -- would send load_modules after a card that
+# is not there, with $device unset.
+vendor=
+device=
 }
 
 # foster's lkm_loader_target.sh has already loaded Cypress's stack by now: it
@@ -62,12 +82,17 @@ unload_cypress_stack() {
 }
 
 # load_module NAME [PARAM=VALUE ...]
+#
+# A failure is logged rather than swallowed: in a chain like ath, ath10k_core,
+# ath10k_pci one refused insmod makes every later one fail on unknown symbols,
+# and without this the only trace is in dmesg.
 load_module() {
 	m=$1
 	shift
 	if [ -e /vendor/lib/modules/$m.ko ]; then
 		/vendor/bin/log -t "wifiloader" -p i "load $m module $*"
-		insmod /vendor/lib/modules/$m.ko "$@" 2>/dev/null
+		err=$(insmod /vendor/lib/modules/$m.ko "$@" 2>&1) ||
+			/vendor/bin/log -t "wifiloader" -p e "insmod $m failed: $err"
 	else
 		/vendor/bin/log -t "wifiloader" -p e "missing $m.ko"
 	fi

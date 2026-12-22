@@ -36,8 +36,8 @@ while [ $COUNT -le 2 ]; do
 		# M.2 slot, the loader reported "WiFi PCIE VendorID: 0x10ec,
 		# DeviceID: 0x8168" and loaded nothing (a QCA6174, 5 December).
 		# The RTL8822CE and the QCA6174 both enumerate as 0x028000 on
-		# this board, and bcmdhd, bcmdhd_pcie and brcmfmac bind no
-		# other class; the 8265 has not been fitted since this went in.
+		# this board, as does the 8265, and bcmdhd, bcmdhd_pcie and
+		# brcmfmac bind no other class.
 		# Read before the vendor, so a skipped device leaves no $vendor.
 		case "$(cat $path/class)" in
 		0x0280??) ;;
